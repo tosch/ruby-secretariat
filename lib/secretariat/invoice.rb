@@ -48,6 +48,11 @@ module Secretariat
     :tax_calculation_method,
     :notes,
     :attachments,
+    :invoice_type,
+    :referenced_document_id,
+    :referenced_document_type,
+    :referenced_document_date,
+    :rounding_amount,
     keyword_init: true
   ) do
 
@@ -104,6 +109,10 @@ module Secretariat
       PAYMENT_CODES[payment_type] || '1'
     end
 
+    def invoice_code
+      INVOICE_TYPES[invoice_type] || '380'
+    end
+
     def valid?
       @errors = []
       tax = BigDecimal(tax_amount)
@@ -151,6 +160,14 @@ module Secretariat
 
 
     def namespaces(version: 1)
+      return {
+          'xmlns:qdt' => 'urn:un:unece:uncefact:data:standard:QualifiedDataType:100',
+          'xmlns:ram' => 'urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100',
+          'xmlns:udt' => 'urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100',
+          'xmlns:rsm' => 'urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100',
+          'xmlns:xsi' => 'http://www.w3.org/2001/XMLSchema-instance'
+      } if @profile == :extended
+
       by_version(version,
         {
           'xmlns:ram' => 'urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:12',
@@ -168,7 +185,9 @@ module Secretariat
       )
     end
 
-    def to_xml(version: 1, validate: true)
+    def to_xml(version: 1, validate: true, profile: :basic)
+      @profile = profile
+
       if version < 1 || version > 2
         raise 'Unsupported Document Version'
       end
@@ -188,6 +207,7 @@ module Secretariat
           xml['rsm'].send(context) do
             xml['ram'].GuidelineSpecifiedDocumentContextParameter do
               version_id = by_version(version, 'urn:ferd:CrossIndustryDocument:invoice:1p0:comfort', 'urn:cen.eu:en16931:2017')
+              version_id = 'urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended' if @profile == :extended
               xml['ram'].ID version_id
             end
           end
@@ -199,7 +219,7 @@ module Secretariat
             if version == 1
               xml['ram'].Name "RECHNUNG"
             end
-            xml['ram'].TypeCode '380' # TODO: make configurable
+            xml['ram'].TypeCode invoice_code
             xml['ram'].IssueDateTime do
               xml['udt'].DateTimeString(format: '102') do
                 xml.text(issue_date.strftime("%Y%m%d"))
@@ -222,7 +242,6 @@ module Secretariat
             end
 
             trade_agreement = by_version(version, 'ApplicableSupplyChainTradeAgreement', 'ApplicableHeaderTradeAgreement')
-
             xml['ram'].send(trade_agreement) do
               if buyer_reference
                 xml['ram'].BuyerReference buyer_reference
@@ -240,10 +259,22 @@ module Secretariat
                   end
                 end
               end
+
+              # TODO: Use Attachment model for this
+              xml['ram'].AdditionalReferencedDocument do
+                xml['ram'].IssuerAssignedID do
+                  xml.text(referenced_document_id)
+                end
+                xml['ram'].TypeCode INVOICE_TYPES[referenced_document_type]
+                xml['ram'].IssueDateTime do
+                  xml['udt'].DateTimeString(format: '102') do
+                    xml.text(referenced_document_date.strftime("%Y%m%d"))
+                  end
+                end
+              end if invoice_code == '381' && referenced_document_id && referenced_document_type && referenced_document_date
             end
 
             delivery = by_version(version, 'ApplicableSupplyChainTradeDelivery', 'ApplicableHeaderTradeDelivery')
-
             xml['ram'].send(delivery) do
               if version == 2
                 xml['ram'].ShipToTradeParty do
@@ -258,6 +289,7 @@ module Secretariat
                 end
               end
             end
+
             trade_settlement = by_version(version, 'ApplicableSupplyChainTradeSettlement', 'ApplicableHeaderTradeSettlement')
             xml['ram'].send(trade_settlement) do
               if payment_reference.present?
@@ -322,6 +354,7 @@ module Secretariat
                 Helpers.currency_element(xml, 'ram', 'AllowanceTotalAmount', BigDecimal(0), currency_code, add_currency: version == 1)
                 Helpers.currency_element(xml, 'ram', 'TaxBasisTotalAmount', basis_amount, currency_code, add_currency: version == 1)
                 Helpers.currency_element(xml, 'ram', 'TaxTotalAmount', tax_amount, currency_code, add_currency: true)
+                Helpers.currency_element(xml, 'ram', 'RoundingAmount', rounding_amount, currency_code, add_currency: false) if rounding_amount
                 Helpers.currency_element(xml, 'ram', 'GrandTotalAmount', grand_total_amount, currency_code, add_currency: version == 1)
                 Helpers.currency_element(xml, 'ram', 'TotalPrepaidAmount', paid_amount, currency_code, add_currency: version == 1)
                 Helpers.currency_element(xml, 'ram', 'DuePayableAmount', due_amount, currency_code, add_currency: version == 1)
